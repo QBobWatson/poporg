@@ -60,7 +60,8 @@
 (defcustom poporg-adjust-fill-column t
   "Whether to adjust the fill column in the edit buffer.
 
-If non-nil, in the edit buffer decrement `fill-column' by the prefix length."
+If non-nil, use the source buffer's `fill-column' minus the display width
+of the removed prefix, expanding tabs with the source buffer's `tab-width'."
   :group 'poporg
   :type 'boolean)
 
@@ -756,6 +757,12 @@ buffer instead."
            (start  (nth 0 reg))
            (end    (nth 1 reg))
            (prefix (nth 2 reg))
+           (prefix-width
+            (let ((source-tab-width tab-width))
+              (with-temp-buffer
+                (setq tab-width source-tab-width)
+                (insert prefix)
+                (current-column))))
            (overlay (make-overlay start end)))
       (setq poporg-pre-window-configuration (current-window-configuration))
       ;; Dim and protect the original text.
@@ -793,7 +800,7 @@ buffer instead."
       ;; Adjust fill column after running the hooks and setting the mode since
       ;; org-mode sets the fill column.
       (when poporg-adjust-fill-column
-        (setq fill-column (max 0 (- f-c (length prefix))))))))
+        (setq-local fill-column (max 0 (- f-c prefix-width)))))))
 
 ;; ** buffer kill hook functions
 

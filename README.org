@@ -188,6 +188,10 @@ source editing transformation, not Ruby's runtime squiggly-heredoc dedentation;
 Ruby itself determines the resulting string value. The heredoc path ignores
 =poporg-delete-trailing-whitespace=.
 
+With =poporg-adjust-fill-column= enabled (the default), the edit buffer's
+=fill-column= is the source buffer's value minus the width of this common
+indentation. Tabs are measured using the source buffer's =tab-width=.
+
 A nonempty edited body must end with a newline. Write-back rejects text that
 would introduce a terminator line, leaving the source protected and the edit
 buffer open for correction.

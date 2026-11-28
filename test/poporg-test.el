@@ -76,6 +76,41 @@
         (poporg-edit-exit)
         (should (equal (with-current-buffer source-buffer (buffer-string)) source))))))
 
+(ert-deftest poporg-heredoc-fill-column ()
+  (dolist (case '(("    " 8 36) ("\t" 8 32) (" \t  " 4 34) ("" 8 40)))
+    (let* ((prefix (nth 0 case))
+           (mode poporg-test-ruby-mode)
+           (poporg-test-ruby-mode
+            (lambda ()
+              (funcall mode)
+              (setq-local fill-column 40)
+              (setq-local tab-width (nth 1 case))))
+           (poporg-adjust-fill-column t))
+      (poporg-test-edit
+          (concat "x = <<~DOC\n" prefix
+                  "one two three four five six seven eight nine ten eleven twelve\nDOC\n")
+        (should (= fill-column (nth 2 case)))
+        (should (local-variable-p 'fill-column))
+        (goto-char (point-min))
+        (fill-paragraph)
+        (should (> (count-lines (point-min) (point-max)) 1))
+        (poporg-update nil)
+        (with-current-buffer source-buffer
+          (should (= fill-column 40))
+          (goto-char (point-min))
+          (forward-line 1)
+          (while (not (looking-at "DOC$"))
+            (should (looking-at (regexp-quote prefix)))
+            (end-of-line)
+            (should (<= (current-column) 40))
+            (forward-line 1)))))))
+
+(ert-deftest poporg-heredoc-fill-column-disabled ()
+  (let ((poporg-adjust-fill-column nil)
+        (org-mode-hook (list (lambda () (setq-local fill-column 57)))))
+    (poporg-test-edit "x = <<~DOC\n    text\nDOC\n"
+      (should (= fill-column 57)))))
+
 (ert-deftest poporg-ruby-edit-and-repeat-update ()
   (poporg-test-edit "x = <<~DOC\n  * Old\nDOC\nafter\n"
     (erase-buffer)
