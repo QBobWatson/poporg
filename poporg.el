@@ -1,4 +1,4 @@
-;;; poporg.el --- Pop a comment or string to an empty buffer for text editing
+;;; poporg.el --- Pop a comment or string to an empty buffer for text editing -*- lexical-binding: t; -*-
 
 ;; Copyright © 2014 Joseph Rabinoff.
 ;; Copyright © 2013 Ubity inc.
@@ -33,6 +33,16 @@
 ;; detailed usage information.
 
 ;;; Code:
+
+(autoload 'poporg-find-ruby-heredoc "poporg-ruby"
+  "Find the Ruby heredoc body at point." nil)
+
+(autoload 'poporg-find-python-string "poporg-treesit")
+(autoload 'poporg-find-php-heredoc "poporg-treesit")
+(autoload 'poporg-find-perl-heredoc "poporg-treesit")
+(autoload 'poporg-find-bash-heredoc "poporg-treesit")
+(autoload 'poporg-find-crystal-heredoc "poporg-treesit")
+(autoload 'poporg-find-elixir-heredoc "poporg-treesit")
 
 (eval-when-compile
   (require 'cl))
@@ -105,6 +115,37 @@ By default this hook enables `org-mode'."
     (define-key map (kbd "C-c C-s") 'poporg-update-and-save)
     map)
   "Keys used in `poporg-mode' buffers.")
+
+(defcustom poporg-region-finders
+  '(poporg-find-ruby-heredoc poporg-find-python-string
+    poporg-find-php-heredoc poporg-find-perl-heredoc
+    poporg-find-bash-heredoc poporg-find-crystal-heredoc
+    poporg-find-elixir-heredoc)
+  "Functions that detect specialized editable regions at point.
+Each function takes no arguments and returns nil when not applicable,
+or (TYPE START END CONTEXT).  START and END delimit the editable region.
+TYPE selects `poporg-get-TYPE-lines' and `poporg-insert-TYPE-lines'.
+CONTEXT is optional metadata for the extractor.  Finders are tried in order,
+then ordinary string/comment detection is used.  An active region takes
+precedence over all finders.
+
+For TYPE `heredoc', bounds exclude the opener and terminator.  CONTEXT
+is a terminator regexp, or a function accepting restored body text and
+signaling `user-error' for invalid edits.  Regexp contexts require a final
+newline for nonempty bodies.  Function contexts define their own rules.
+Finders must validate language syntax and never execute source content.
+Use `add-hook' with LOCAL non-nil for mode-specific extensions."
+  :type 'hook
+  :group 'poporg)
+
+(defun poporg-find-region ()
+  "Return the first specialized region found by `poporg-region-finders'.
+Preserve point and match data separately around each finder."
+  (run-hook-wrapped 'poporg-region-finders
+                    (lambda (finder)
+                      (save-excursion
+                        (save-match-data (funcall finder))))))
+
 
 ;; ** Face
 
@@ -326,7 +367,7 @@ If no string or comment was found satisfying the above criteria, return nil."
         ;; is the most reliable.  First search forward.
         (skip-syntax-forward " >")
         (catch 'foundit
-          (dotimes (i 10)
+          (dotimes (_i 10)
             (setq ppss (syntax-ppss))
             (when (nth 8 ppss)
               (throw 'foundit nil))
@@ -334,7 +375,7 @@ If no string or comment was found satisfying the above criteria, return nil."
           ;; now search backward
           (goto-char search-start)
           (skip-syntax-backward " >")
-          (dotimes (i 10)
+          (dotimes (_i 10)
             (setq ppss (syntax-ppss))
             (when (nth 8 ppss)
               (throw 'foundit nil))
@@ -617,11 +658,92 @@ newly-inserted region."
 
 ;; ** make text mode buffer
 
+(defun poporg--validate-heredoc (terminator code)
+  "Reject CODE containing a line matching TERMINATOR or a missing newline."
+  (let ((case-fold-search nil))
+    (when (string-match terminator code)
+      (user-error "Edited heredoc contains its terminator")))
+  (unless (or (equal code "") (eq (aref code (1- (length code))) ?\n))
+    (user-error "A nonempty heredoc body must end with a newline")))
+
+(defun poporg--heredoc-common-indent (code)
+  "Return the shared whitespace prefix of nonblank lines in CODE.
+Compare literal tabs and spaces, without expanding tabs.  Blank lines
+are ignored; an empty or entirely blank body has no common indentation."
+  (let (indent)
+    (dolist (line (split-string code "\n"))
+      (when (string-match "\\`[ \t]*[^ \t]" line)
+        (let ((prefix (substring line 0 (1- (match-end 0)))))
+          (if (null indent)
+              (setq indent prefix)
+            (let ((length (min (length indent) (length prefix)))
+                  (index 0))
+              (while (and (< index length)
+                          (= (aref indent index) (aref prefix index)))
+                (setq index (1+ index)))
+              (setq indent (substring indent 0 index)))))))
+    (or indent "")))
+
+(defun poporg--heredoc-shift-indent (code indent &optional restore position)
+  "Remove INDENT from nonblank lines of CODE, or add it when RESTORE is set.
+Return (TEXT . POSITION), translating the optional one-based POSITION
+through the transformation.  Whitespace-only lines are left untouched."
+  (with-temp-buffer
+    (insert code)
+    (let ((cursor (copy-marker (max (point-min)
+                                   (min (or position 1) (point-max))) t)))
+      (goto-char (point-min))
+      (while (not (eobp))
+        (unless (looking-at "[ \t]*$")
+          (if restore
+              (insert indent)
+            (when (looking-at (regexp-quote indent))
+              (delete-region (point) (+ (point) (length indent))))))
+        (forward-line 1))
+      (cons (buffer-string) (marker-position cursor)))))
+
+(defun poporg-get-heredoc-lines (buf start end)
+  "Insert heredoc body START to END into BUF with common indentation removed.
+Return (START END PREFIX CONTEXT).  Preserve whitespace-only lines
+and final newlines.  Used by `poporg-edit-thing'."
+  (let* ((block (save-excursion (goto-char start) (poporg-find-region)))
+         (code (buffer-substring-no-properties start end))
+         (prefix (poporg--heredoc-common-indent code))
+         (shifted (poporg--heredoc-shift-indent
+                   code prefix nil (1+ (- poporg-orig-point start)))))
+    (unless (and block (= start (nth 1 block)) (= end (nth 2 block)))
+      (user-error "Heredoc boundaries have changed"))
+    (with-current-buffer buf (insert (car shifted)))
+    (setq poporg-new-point (cdr shifted))
+    (list (copy-marker start) (copy-marker end) prefix (nth 3 block))))
+
+(defun poporg-insert-heredoc-lines (buf start end prefix overlay)
+  "Replace START to END with BUF's body, restoring PREFIX on nonblank lines.
+Validate the restored text before changing the source and update OVERLAY.
+Heredoc whitespace is preserved regardless of
+`poporg-delete-trailing-whitespace'."
+  (let* ((shifted (with-current-buffer buf
+                    (poporg--heredoc-shift-indent
+                     (buffer-substring-no-properties (point-min) (point-max))
+                     prefix t poporg-orig-point)))
+         (code (car shifted)))
+    (let ((context (overlay-get overlay 'poporg-context)))
+      (if (functionp context)
+          (funcall context code)
+        (poporg--validate-heredoc context code)))
+    (goto-char start)
+    (delete-region start end)
+    (insert code)
+    (move-overlay overlay start (point))
+    (setq poporg-new-point (+ start (1- (cdr shifted))))))
+
 (defun poporg-edit-thing (start end type)
   "Edit the region from START to END in an empty buffer.
 
 Use the function `poporg-get-TYPE-lines' associated to TYPE to extract the
-region.  Install the protection overlay on the extracted region.  If there is an
+region.  Extractors return (START END PREFIX) and may return a fourth
+value, stored as the overlay's `poporg-context' for the write-back function.
+Install the protection overlay on the extracted region.  If there is an
 active editing overlay overlapping the region from START to END, pop to its edit
 buffer instead."
   (unless (poporg-check-already-edited start end)
@@ -640,6 +762,7 @@ buffer instead."
       (overlay-put overlay 'face 'poporg-edited-face)
       (overlay-put overlay 'intangible t)
       (overlay-put overlay 'read-only t)
+      (overlay-put overlay 'poporg-context (nth 3 reg))
       ;; Initialize a popup edit buffer.
       (pop-to-buffer edit-buffer)
       (goto-char poporg-new-point)
@@ -722,9 +845,9 @@ buffer instead."
 If the current buffer is an edit buffer, run `poporg-edit-exit'.
 
 If the region is active, edit it in an empty buffer.  Otherwise, find a nearby
-string or comment using `poporg-find-string-or-comment' and edit that in an
-empty buffer.  If there is an active edit nearby, pop to its other buffer and
-edit that instead."
+specialized region using `poporg-region-finders', or a string or comment
+and edit that in an empty buffer.  Heredocs always use Org mode.
+If there is an active edit nearby, pop to its other buffer and edit that instead."
   (interactive)
   (let ((inhibit-point-motion-hooks t))
     (cond
@@ -732,14 +855,14 @@ edit that instead."
      ((use-region-p)
       (poporg-edit-thing (region-beginning) (region-end) 'region))
      (t
-      (let ((reg (poporg-find-string-or-comment)))
-        (cond
-         ((eq (car reg) 'string)
-          (poporg-edit-thing (nth 1 reg) (nth 2 reg) 'string))
-         ((eq (car reg) 'comment)
-          (poporg-edit-thing (nth 1 reg) (nth 2 reg) 'comment))
-         (t
-          (user-error "Nothing to edit!"))))))))
+      (let ((reg (or (poporg-find-region)
+                     (poporg-find-string-or-comment))))
+        (if reg
+            (let ((poporg-edit-hook (if (eq (car reg) 'heredoc)
+                                        '(org-mode)
+                                      poporg-edit-hook)))
+              (poporg-edit-thing (nth 1 reg) (nth 2 reg) (car reg)))
+          (user-error "Nothing to edit!")))))))
 
 ;;;###autoload
 (defun poporg-update (with-save)
@@ -765,18 +888,18 @@ Also update the overlay."
       ;; Allow the inserter to edit the region.
       (overlay-put overlay 'intangible nil)
       (overlay-put overlay 'read-only nil)
-      (let* ((start (overlay-start overlay))
-             (end (overlay-end overlay)))
-        (with-current-buffer buffer
-          ;; This updates the overlay
-          (funcall inserter edit-buffer start end prefix overlay))
-        ;; This is only used to mark the buffer as saved at this tamestamp, so
-        ;; undo knows at what stage the buffer is unmodified
-        (let ((require-final-newline nil)) (save-buffer))
-        ;; This is manily to hide the `save-buffer' message
-        (message "poporg: original buffer updated"))
-      (overlay-put overlay 'intangible t)
-      (overlay-put overlay 'read-only t))
+      (unwind-protect
+          (let* ((start (overlay-start overlay))
+                 (end (overlay-end overlay)))
+            (with-current-buffer buffer
+              ;; This updates the overlay.  Validation can signal an error.
+              (funcall inserter edit-buffer start end prefix overlay))
+            ;; Mark the temporary file as saved for undo bookkeeping.
+            (let ((require-final-newline nil)) (save-buffer))
+            (message "poporg: original buffer updated"))
+        ;; Even a rejected edit must leave the source protected.
+        (overlay-put overlay 'intangible t)
+        (overlay-put overlay 'read-only t)))
     (with-current-buffer buffer (undo-boundary))
     (when with-save (with-current-buffer buffer (save-buffer)))))
 
@@ -785,6 +908,17 @@ Also update the overlay."
   "Update and save the original buffer; update the region."
   (interactive)
   (poporg-update t))
+
+;;;###autoload
+(defun poporg-edit-abort ()
+  "Cancel the current edit, discarding changes since the last update.
+Ask for confirmation when the edit buffer has unsaved changes.
+Updates already written to the source buffer are retained."
+  (interactive)
+  (unless (assq (current-buffer) poporg-data)
+    (user-error "Not a Poporg edit buffer"))
+  (when (kill-buffer (current-buffer))
+    (set-window-configuration poporg-pre-window-configuration)))
 
 ;;;###autoload
 (defun poporg-edit-exit ()
