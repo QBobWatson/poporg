@@ -1,6 +1,11 @@
 #+TITLE: poporg — Edit comments, strings, and heredocs in Org mode
 #+OPTIONS: H:2
 
+This is a fork of [[https://github.com/QBobWatson/poporg][the original Poporg project]], extending it with Org-mode
+editing for heredocs and multiline literals in Ruby, Python, PHP, Perl, Bash,
+Crystal, and Elixir. It preserves source delimiters and indentation while
+providing an extension point for additional languages.
+
 ** Introduction
 
 *poporg* is a small Emacs Lisp project to help editing program strings and
