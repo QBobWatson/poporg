@@ -1,5 +1,10 @@
-#+TITLE: poporg — Editing program comments or strings with Org mode or other text modes
+#+TITLE: poporg — Edit comments, strings, and heredocs in Org mode
 #+OPTIONS: H:2
+
+This is a fork of [[https://github.com/QBobWatson/poporg][the original Poporg project]], extending it with Org-mode
+editing for heredocs and multiline literals in Ruby, Python, PHP, Perl, Bash,
+Crystal, and Elixir. It preserves source delimiters and indentation while
+providing an extension point for additional languages.
 
 ** Introduction
 
@@ -28,28 +33,74 @@ it adds the common prefix again, potentially stripping any trailing whitespace
 (see =poporg-delete-trailing-whitespace=).  It can even adjust the fill column in
 the editing buffer to account for indentation (see =poporg-adjust-fill-column=).
 
+** Quick start
+
+This fork adds body-only editing for heredocs and multiline literals. It
+preserves their opening and closing delimiters and opens their contents in Org
+mode. Ordinary comments, strings, and explicitly selected regions retain
+Poporg's existing editing behavior.
+
+To try this checkout without changing your Emacs configuration, run this from
+the repository directory:
+
+#+BEGIN_SRC sh
+  emacs -Q -L . -l poporg
+#+END_SRC
+
+1. Open a source file in one of the modes listed below.
+2. Put point inside a heredoc or supported multiline string, with no active
+   region, and run =M-x poporg-dwim=.
+3. Edit the body in the separate Org buffer.
+4. Press =C-c C-c= to update the source buffer and keep editing, or =C-x C-s=
+   to update and close. These update the source buffer, not its file on disk.
+5. Use =C-c C-s= to update and also save the source file. Run =M-x poporg-edit-abort= to
+   cancel changes since the last update, confirming if prompted.
+
+For a first test without installing any grammars, use the Ruby example below
+in =ruby-mode=. A grammar installed for one OS/architecture must be rebuilt
+when moving to another; copying this package alone does not install grammars.
+
+| Language | Major modes | Grammar requirement |
+|----------+-------------+---------------------|
+| Ruby | ruby-mode | None |
+| Ruby | ruby-ts-mode | ruby |
+| Python | python-mode, python-ts-mode | python |
+| PHP | php-mode, php-ts-mode | php |
+| Perl | perl-mode, cperl-mode, perl-ts-mode | perl |
+| Bash | bash-ts-mode; sh-mode with sh-shell set to bash or sh | bash |
+| Crystal | crystal-mode, crystal-ts-mode | crystal |
+| Elixir | elixir-mode, elixir-ts-mode | elixir |
+
+Grammar-based adapters require Emacs 29 or newer built with tree-sitter
+support. Major modes supplied by external packages must be installed
+separately. See each language's section for grammar recipes and restrictions.
+
 ** Installation
 
-To install *poporg*, move file =poporg.el= to a place where Emacs will find it.  You
-might byte-compile the file if you want.  There are also [[https://github.com/dimitri/el-get][El-Get]] and [[http://melpa.milkbox.net/][MELPA]]
-recipes.
-
-To use *poporg*, you need to pick some unused keybinding and add a few lines to
-your =~/.emacs= file, such as:
+Keep =poporg.el=, =poporg-ruby.el=, and =poporg-treesit.el= together in a
+directory on =load-path=. For example, after cloning this fork to
+=~/src/poporg=, add the following to your Emacs initialization file:
 
 #+BEGIN_SRC emacs-lisp
+  (add-to-list 'load-path (expand-file-name "~/src/poporg"))
   (autoload 'poporg-dwim "poporg" nil t)
   (global-set-key (kbd "C-c \"") 'poporg-dwim)
 #+END_SRC
+
+Adjust the path and keybinding to suit your setup. If another version of
+Poporg is already loaded, restart Emacs after updating the configuration.
+=M-x locate-library RET poporg RET= should point to this checkout. The
+heredoc additions described here belong to this fork; installing another
+Poporg version does not necessarily provide these adapters.
 
 It is important that this be a global keybinding, or at least that the command
 =poporg-dwim= be available from both the programming and the text editing buffers.
 
 ** Usage
 
-The command =poporg-dwim= searches for a nearby comment or string (see
-=poporg-find-string-or-comment=) and, upon finding one, it opens an empty buffer
-in a new window with its contents available for editing.  If the region is
+The command =poporg-dwim= first tries the specialized language detectors, then
+searches for a nearby comment or string (see =poporg-find-string-or-comment=).
+It opens a separate buffer with the detected contents available for editing.  If the region is
 active then =poporg-dwim= inserts the region into the buffer instead.  The
 original text is grayed out and set read-only to prevent editing in two places
 at once.  After editing, running =poporg-dwim= again from the editing buffer kills
@@ -61,7 +112,9 @@ buffer's syntax table for parsing, so it should adapt well to most modes
 vicinity of a grayed-out region that you are editing in another buffer, it pops
 to that buffer.  It has the following limitations:
 
- 1. It does not understand empty strings.
+ 1. Ordinary string detection does not understand empty strings. The new
+    language adapters support empty heredoc bodies and Python triple-quoted
+    strings.
  2. It cannot deal very well with comments with ending delimiters.
 
 For example, in c-mode, comments start with =/*= and end with =*/=.  This is a
@@ -81,18 +134,234 @@ the middle lines, depending on whether the =*= character is matched by
 =poporg-comment-skip-regexp=.
 
 You will probably want to customize =poporg-edit-hook=, since that is where the
-major mode of the edit buffer is set.  The minor mode =poporg-mode= is activated
+major mode for ordinary comments, strings, and regions is set. Specialized
+heredoc and multiline-literal adapters always use Org mode. The minor mode =poporg-mode= is activated
 in the edit buffer.  It contains the following keybindings by default:
 
   | Command                | Keybinding | Description                       |
   |------------------------+------------+-----------------------------------|
-  | *poporg-edit-exit*       | =C-x C-s=    | Save edit and kill poporg buffer  |
-  | *poporg-update*          | =C-c C-c=    | Save edit and keep poporg buffer  |
-  | *poporg-update-and-save* | =C-c C-s=    | Save edit and keep poporg buffer; then save the original buffer |
+  | *poporg-edit-exit*       | =C-x C-s= | Update source buffer and close editor |
+  | *poporg-update*          | =C-c C-c= | Update source buffer and keep poporg buffer |
+  | *poporg-edit-abort* | =M-x poporg-edit-abort= | Cancel changes since the last update |
+  | *poporg-update-and-save* | =C-c C-s=    | Update and save source file; keep editor open |
   |------------------------+------------+-----------------------------------|
 
-You can add additional keybindings to =poporg-mode-map=.  To abort the edit simply
-kill the buffer.
+You can customize keybindings in =poporg-mode-map=. Run =M-x poporg-edit-abort=
+to cancel the edit, confirming if there are unsaved changes. Updates already
+written to the source remain. =C-c C-c= updates the source buffer,
+overriding the editing major mode's binding. In Org tables, use =TAB= to
+realign the table and move to the next field.
+
+** Ruby heredocs
+
+In =ruby-mode= or =ruby-ts-mode=, place point inside a heredoc body and run =poporg-dwim=.
+The body opens in Org mode regardless of the delimiter name or
+=poporg-edit-hook=. Use =C-c C-c= to update the source buffer
+without closing the edit. Use =C-x C-s= or run =poporg-dwim= in the editing buffer to write
+it back and close the edit. Use =C-c C-s= to also save the source file;
+run =M-x poporg-edit-abort= to discard changes since the last update.
+
+#+BEGIN_SRC ruby
+  documentation = <<~NOTES
+    * Overview
+    This text can contain #{interpolation} as literal source while editing.
+      Indented detail
+  NOTES
+#+END_SRC
+
+Only the body is replaced: the opener and terminator remain intact.
+Supported forms are =<<NAME=, =<<-NAME=, and =<<~NAME=, including single-,
+double-, and backtick-quoted delimiters and multiple heredocs on a statement.
+Point on the terminator also selects its body, including an empty body.
+Point on the opening line does not select a heredoc.
+
+Detection is conservative: an opener must follow an equals sign,
+opening bracket, comma, or the beginning of a line (ignoring whitespace).
+Bare command arguments such as =puts <<DOC= are unsupported; use
+=puts(<<DOC)= instead. Incomplete groups are ignored. Detection uses Ruby
+mode's syntax information, or the Ruby syntax tree in =ruby-ts-mode=, to
+exclude comments and ordinary strings. It never executes Ruby.
+=ruby-ts-mode= requires an Emacs with tree-sitter support and an installed Ruby
+grammar; ordinary =ruby-mode= does not require tree-sitter.
+An explicit active region still takes precedence and uses ordinary Poporg
+region editing.
+
+The shared literal whitespace prefix of nonblank body lines is hidden during
+editing and restored on write-back. Relative indentation, tabs, whitespace-only
+lines, trailing spaces, and interpolation source are preserved. This is a
+source editing transformation, not Ruby's runtime squiggly-heredoc dedentation;
+Ruby itself determines the resulting string value. The heredoc path ignores
+=poporg-delete-trailing-whitespace=.
+
+With =poporg-adjust-fill-column= enabled (the default), the edit buffer's
+=fill-column= is the source buffer's value minus the width of this common
+indentation. Tabs are measured using the source buffer's =tab-width=.
+
+A nonempty edited body must end with a newline. Write-back rejects text that
+would introduce a terminator line, leaving the source protected and the edit
+buffer open for correction.
+
+** Python, PHP, and Perl
+
+The optional =poporg-treesit.el= adapters use Emacs's built-in tree-sitter
+support (Emacs 29 or newer) and separately installed grammars. They work in
+conventional modes as well as tree-sitter modes; no source code is executed.
+Missing grammars leave ordinary Poporg string/comment editing available.
+
+| Language | Supported buffers | Editable text |
+|----------+-------------------+---------------|
+| Python | python-mode, python-ts-mode | Triple-single/double-quoted strings, including raw, bytes, and f-string prefixes |
+| PHP | php-mode, php-ts-mode | Heredoc and single-quoted nowdoc |
+| Perl | perl-mode, cperl-mode, perl-ts-mode | Bare/quoted, indented, and multiple heredocs |
+
+Run =poporg-dwim= inside the body. Delimiters, prefixes, interpolation, and
+escapes remain source text. Python bodies may be empty or inline and need not
+end in a newline; edited literals are reparsed to detect broken quoting or
+interpolation. PHP and Perl bodies use line terminators, require final newlines
+when nonempty, and enforce the closing delimiter's indentation. Terminator
+collision checks are conservative, so a line beginning with a PHP label may be
+rejected even when a particular PHP version would accept it.
+
+These adapters depend on grammar node schemas. The tested grammars are
+[[https://github.com/tree-sitter/tree-sitter-python][tree-sitter-python]],
+[[https://github.com/tree-sitter/tree-sitter-php][tree-sitter-php]]
+(revision =c1e13490bd656b8869cd47e6f74997ed46750a08=), and
+[[https://github.com/ganezdragon/tree-sitter-perl][ganezdragon/tree-sitter-perl]]
+(revision =5b97493ce70686e22ec8b9ea261437147e342b49=).
+Other Perl grammar implementations may expose different nodes.
+
+Example grammar recipes (install each with =M-x treesit-install-language-grammar=):
+
+#+BEGIN_SRC emacs-lisp
+  (add-to-list 'treesit-language-source-alist
+               '(python "https://github.com/tree-sitter/tree-sitter-python"))
+  (add-to-list 'treesit-language-source-alist
+               '(php "https://github.com/tree-sitter/tree-sitter-php" nil "php/src"))
+  (add-to-list 'treesit-language-source-alist
+               '(perl "https://github.com/ganezdragon/tree-sitter-perl"))
+#+END_SRC
+
+** Bash and Crystal
+
+Bash uses the Bash tree-sitter grammar in =bash-ts-mode= or =sh-mode= with
+=sh-shell= set to =bash= or =sh=. It supports =<<= and =<<-=, file descriptor
+redirections, quoted or backslash-escaped delimiters, and multiple heredocs on
+one command line. For =<<-= only tabs are stripped for delimiter matching;
+spaces remain meaningful. Expansions and command substitutions are edited as
+source text and are never executed.
+
+Write-back rejects delimiter collisions, including ones created by
+backslash-newline joining in unquoted bodies. A final unquoted backslash that
+would consume the real closing delimiter is also rejected. Quoted bodies retain
+literal backslash-newline pairs. Continued opening command lines, split closing
+delimiters, empty delimiters, and dollar-quoted delimiters are not supported.
+
+Crystal uses [[https://github.com/crystal-lang-tools/tree-sitter-crystal][crystal-lang-tools/tree-sitter-crystal]]
+(tested revision =50ca9e6fcfb16a2cbcad59203cfd8ad650e25c49=) in =crystal-mode=
+or =crystal-ts-mode=. It supports =<<-DOC= and =<<-'DOC'=, including multiple
+and empty bodies. Closing indentation, quoted delimiters, and interpolation
+source are preserved. Ruby's parser is not used for Crystal; dialects need
+adapters tested against their own grammar.
+
+#+BEGIN_SRC emacs-lisp
+  (add-to-list 'treesit-language-source-alist
+               '(bash "https://github.com/tree-sitter/tree-sitter-bash"))
+  (add-to-list 'treesit-language-source-alist
+               '(crystal "https://github.com/crystal-lang-tools/tree-sitter-crystal"))
+#+END_SRC
+
+Install the grammars with =M-x treesit-install-language-grammar= on each host.
+
+** Elixir
+
+Elixir support uses [[https://github.com/elixir-lang/tree-sitter-elixir][elixir-lang/tree-sitter-elixir]]
+(tested revision =549a016863d32733e3ec0e6d47a05d8f8076d2d6=) in =elixir-mode= or
+=elixir-ts-mode=. It recognizes triple-quoted strings and charlists, including
+=@doc= / =@moduledoc= text, and triple-quoted sigils such as =~s=, =~S=, =~c=,
+and =~w=. Sigil names and modifiers remain unchanged. All bodies open in Org
+mode regardless of the sigil name.
+
+The mandatory opening newline and the closing delimiter's indentation stay
+outside the editable region. Empty bodies are supported; nonempty edited bodies
+must end with a newline. Write-back reparses the complete literal to reject
+premature closing quotes or malformed interpolation without executing Elixir or
+calling sigil functions. Sigil-specific semantics are not evaluated or checked.
+
+#+BEGIN_SRC emacs-lisp
+  (add-to-list 'treesit-language-source-alist
+               '(elixir "https://github.com/elixir-lang/tree-sitter-elixir"))
+#+END_SRC
+
+Install it with =M-x treesit-install-language-grammar RET elixir RET=.
+
+** Adding language support
+
+Specialized region detection is extensible through =poporg-region-finders=.
+Ruby, Python, PHP, Perl, Bash, Crystal, and Elixir have bundled detectors. Additional languages can
+supply detectors without duplicating editing buffers or write-back logic.
+
+A finder takes no arguments and returns nil outside its supported language or
+region, or =(TYPE START END CONTEXT)=. Finders run in order before ordinary
+string/comment detection; an active region still takes precedence. Each finder
+runs with point and match data preserved. Register one globally with
+=(add-hook 'poporg-region-finders #'my-finder)=, or buffer-locally from a major
+mode hook using the LOCAL argument to =add-hook=.
+
+For =TYPE= equal to =heredoc=, START and END enclose only the body. CONTEXT is
+either a terminator regexp or a validation function accepting the restored body
+text and signaling =user-error= before any source replacement. The regexp form
+rejects terminator collisions and requires a final newline in nonempty bodies.
+A validation function supplies language-specific rules instead. Shared handling
+preserves whitespace and edits the body in Org mode.
+
+Languages with different extraction needs can return another TYPE and provide
+=poporg-get-TYPE-lines= and =poporg-insert-TYPE-lines=. In particular, Python's
+triple-quoted strings need string-delimiter handling rather than Ruby-style
+line terminators. Existing Poporg string editing remains available.
+
+Detectors must account for their language's quoting, indentation, escapes,
+and incomplete syntax. Reusing Ruby's opener regexp for other languages would
+not be sufficient. Detection must never execute the source being edited.
+
+** Troubleshooting
+
+- If =poporg-dwim= reports "Nothing to edit", check the major mode, put point
+  inside the body, and check the language-specific restrictions above.
+- For grammar-based adapters, use =M-: (treesit-language-available-p 'python)=
+  (substitute the language) to check availability. Add its recipe, then run
+  =M-x treesit-install-language-grammar=. Installing grammars requires Git and
+  a C compiler. Missing grammars leave ordinary string/comment editing
+  available, which may behave differently from body-only editing.
+- If an edit is rejected, correct the delimiter collision, missing final
+  newline, indentation, or invalid literal reported in the message. The source
+  stays protected and the editor stays open.
+- =C-c C-c= updates the source instead of running Org's contextual command.
+  Use =TAB= to align Org tables. Customize =poporg-mode-map= if you prefer
+  different bindings.
+
+** Development
+
+Run the complete ERT suite from the repository directory:
+
+#+BEGIN_SRC sh
+  emacs -Q --batch -L . -l test/poporg-adapter-test.el -f ert-run-tests-batch-and-exit
+#+END_SRC
+
+=test/poporg-adapter-test.el= also loads =test/poporg-test.el=. Together they
+cover detection, false positives, whitespace-preserving round trips, edited
+write-back, empty bodies, delimiter validation, cancellation, and keybindings.
+Grammar-dependent tests are skipped when their parser is unavailable; inspect
+the skipped count before treating a run as full language coverage.
+
+To run the complete suite with Ruby fixtures using =ruby-ts-mode=:
+
+#+BEGIN_SRC sh
+  emacs -Q --batch -L . -l test/poporg-adapter-test.el -l ruby-ts-mode \
+    --eval "(setq poporg-test-ruby-mode 'ruby-ts-mode)" \
+    -f ert-run-tests-batch-and-exit
+#+END_SRC
+
+For the core/Ruby suite alone, load =test/poporg-test.el= instead.
 
 ** History
 
